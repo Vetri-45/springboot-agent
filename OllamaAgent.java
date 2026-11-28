@@ -8,12 +8,12 @@
  *
  * Setup (Windows):
  *   1. Ollama must be running (open the Ollama app, or run: ollama serve)
- *   2. Put gson-2.10.1.jar in the same folder as this file.
+ *   2. JDK 17+. (No gson jar needed any more - JSON support is built in.)
  *   3. Pick a model that supports tools (run "ollama list" to see yours), e.g.
  *        qwen2.5-coder, qwen3, llama3.1, llama3.2, mistral-nemo
  *      then run:
  *        set OLLAMA_MODEL=qwen2.5-coder:7b
- *        java -cp gson-2.10.1.jar OllamaAgent.java
+ *        java OllamaAgent.java
  *
  * If OLLAMA_MODEL is not set, the first installed model is used.
  *
@@ -22,8 +22,6 @@
  *   OLLAMA_CTX       (default: 8192, context size in tokens)
  *   AGENT_WORKSPACE  (default: workspace)
  */
-
-import com.google.gson.*;
 
 import java.io.*;
 import java.net.URI;
@@ -318,5 +316,289 @@ public class OllamaAgent {
                 System.out.println("\n[error] " + e.getMessage() + "\n");
             }
         }
+    }
+
+    // ===================================================================
+    // BUILT-IN JSON (replaces the Gson library - no gson jar needed)
+    // A small copy of the Gson classes this program uses, with the same names,
+    // so the rest of the code works unchanged. Run with:  java OllamaAgent.java
+    // ===================================================================
+
+    static abstract class JsonElement {
+        boolean isJsonObject() { return this instanceof JsonObject; }
+        boolean isJsonArray() { return this instanceof JsonArray; }
+        boolean isJsonNull() { return this instanceof JsonNull; }
+        boolean isJsonPrimitive() { return this instanceof JsonPrimitive; }
+        JsonObject getAsJsonObject() {
+            if (this instanceof JsonObject o) return o;
+            throw new IllegalStateException("Not a JSON object: " + this);
+        }
+        JsonArray getAsJsonArray() {
+            if (this instanceof JsonArray a) return a;
+            throw new IllegalStateException("Not a JSON array: " + this);
+        }
+        String getAsString() { throw new UnsupportedOperationException("Not a JSON value: " + this); }
+        int getAsInt() { return (int) Double.parseDouble(getAsString()); }
+        long getAsLong() { return (long) Double.parseDouble(getAsString()); }
+        double getAsDouble() { return Double.parseDouble(getAsString()); }
+        boolean getAsBoolean() { return Boolean.parseBoolean(getAsString()); }
+        abstract void write(StringBuilder sb, String indent, String step);
+        @Override public String toString() { StringBuilder sb = new StringBuilder(); write(sb, "", null); return sb.toString(); }
+    }
+
+    static final class JsonNull extends JsonElement {
+        static final JsonNull INSTANCE = new JsonNull();
+        void write(StringBuilder sb, String indent, String step) { sb.append("null"); }
+    }
+
+    static final class JsonPrimitive extends JsonElement {
+        final Object value;   // String, Boolean, or a number kept as its exact text
+        final boolean number;
+        JsonPrimitive(String s) { value = s; number = false; }
+        JsonPrimitive(Boolean b) { value = b; number = false; }
+        JsonPrimitive(Number n) { value = numberText(n); number = true; }
+        private JsonPrimitive(String text, boolean isNumber) { value = text; number = isNumber; }
+        static JsonPrimitive ofNumberText(String text) { return new JsonPrimitive(text, true); }
+        static String numberText(Number n) {
+            if (n instanceof Double d && (d.isNaN() || d.isInfinite())) throw new IllegalArgumentException("Bad number " + d);
+            if (n instanceof Float f && (f.isNaN() || f.isInfinite())) throw new IllegalArgumentException("Bad number " + f);
+            return n.toString();
+        }
+        boolean isString() { return !number && value instanceof String; }
+        @Override String getAsString() { return String.valueOf(value); }
+        @Override boolean getAsBoolean() { return value instanceof Boolean b ? b : Boolean.parseBoolean(getAsString()); }
+        void write(StringBuilder sb, String indent, String step) {
+            if (isString()) quote(sb, (String) value); else sb.append(value);
+        }
+        @Override public boolean equals(Object o) { return o instanceof JsonPrimitive p && p.value.equals(value); }
+        @Override public int hashCode() { return value.hashCode(); }
+    }
+
+    static final class JsonObject extends JsonElement {
+        private final LinkedHashMap<String, JsonElement> members = new LinkedHashMap<>();
+        void add(String key, JsonElement value) { members.put(key, value == null ? JsonNull.INSTANCE : value); }
+        void addProperty(String key, String value) { add(key, value == null ? JsonNull.INSTANCE : new JsonPrimitive(value)); }
+        void addProperty(String key, Number value) { add(key, value == null ? JsonNull.INSTANCE : new JsonPrimitive(value)); }
+        void addProperty(String key, Boolean value) { add(key, value == null ? JsonNull.INSTANCE : new JsonPrimitive(value)); }
+        JsonElement remove(String key) { return members.remove(key); }
+        boolean has(String key) { return members.containsKey(key); }
+        JsonElement get(String key) { return members.get(key); }
+        JsonObject getAsJsonObject(String key) { JsonElement e = members.get(key); return e == null ? null : e.getAsJsonObject(); }
+        JsonArray getAsJsonArray(String key) { JsonElement e = members.get(key); return e == null ? null : e.getAsJsonArray(); }
+        Set<Map.Entry<String, JsonElement>> entrySet() { return members.entrySet(); }
+        Set<String> keySet() { return members.keySet(); }
+        int size() { return members.size(); }
+        void write(StringBuilder sb, String indent, String step) {
+            if (members.isEmpty()) { sb.append("{}"); return; }
+            String inner = step == null ? null : indent + step;
+            sb.append('{');
+            boolean first = true;
+            for (Map.Entry<String, JsonElement> e : members.entrySet()) {
+                if (!first) sb.append(',');
+                first = false;
+                if (inner != null) sb.append('\n').append(inner);
+                quote(sb, e.getKey());
+                sb.append(step == null ? ":" : ": ");
+                e.getValue().write(sb, inner, step);
+            }
+            if (step != null) sb.append('\n').append(indent);
+            sb.append('}');
+        }
+    }
+
+    static final class JsonArray extends JsonElement implements Iterable<JsonElement> {
+        private final ArrayList<JsonElement> items = new ArrayList<>();
+        void add(JsonElement e) { items.add(e == null ? JsonNull.INSTANCE : e); }
+        void add(String s) { add(s == null ? JsonNull.INSTANCE : new JsonPrimitive(s)); }
+        void add(Number n) { add(n == null ? JsonNull.INSTANCE : new JsonPrimitive(n)); }
+        void add(Boolean b) { add(b == null ? JsonNull.INSTANCE : new JsonPrimitive(b)); }
+        JsonElement get(int i) { return items.get(i); }
+        JsonElement remove(int i) { return items.remove(i); }
+        int size() { return items.size(); }
+        boolean isEmpty() { return items.isEmpty(); }
+        public Iterator<JsonElement> iterator() { return items.iterator(); }
+        void write(StringBuilder sb, String indent, String step) {
+            if (items.isEmpty()) { sb.append("[]"); return; }
+            String inner = step == null ? null : indent + step;
+            sb.append('[');
+            for (int i = 0; i < items.size(); i++) {
+                if (i > 0) sb.append(',');
+                if (inner != null) sb.append('\n').append(inner);
+                items.get(i).write(sb, inner, step);
+            }
+            if (step != null) sb.append('\n').append(indent);
+            sb.append(']');
+        }
+    }
+
+    static void quote(StringBuilder sb, String s) {
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"': sb.append("\\\""); break;
+                case '\\': sb.append("\\\\"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                case '\b': sb.append("\\b"); break;
+                case '\f': sb.append("\\f"); break;
+                default:
+                    if (c < 0x20 || c == ' ' || c == ' ') sb.append(String.format("\\u%04x", (int) c));
+                    else sb.append(c);
+            }
+        }
+        sb.append('"');
+    }
+
+    static final class JsonParser {
+        private final String s;
+        private int i;
+        private JsonParser(String s) { this.s = s; }
+
+        static JsonElement parseString(String text) {
+            if (text == null) throw new IllegalArgumentException("JSON text is null");
+            JsonParser p = new JsonParser(text);
+            p.ws();
+            JsonElement e = p.value(0);
+            p.ws();
+            if (p.i != text.length()) throw p.error("Unexpected text after JSON");
+            return e;
+        }
+
+        private RuntimeException error(String msg) {
+            return new IllegalArgumentException(msg + " at position " + i);
+        }
+        private void ws() { while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++; }
+        private char peek() { if (i >= s.length()) throw error("Unexpected end of JSON"); return s.charAt(i); }
+
+        private JsonElement value(int depth) {
+            if (depth > 500) throw error("JSON is nested too deeply");
+            char c = peek();
+            if (c == '{') return object(depth);
+            if (c == '[') return array(depth);
+            if (c == '"') return new JsonPrimitive(string());
+            if (s.startsWith("true", i)) { i += 4; return new JsonPrimitive(Boolean.TRUE); }
+            if (s.startsWith("false", i)) { i += 5; return new JsonPrimitive(Boolean.FALSE); }
+            if (s.startsWith("null", i)) { i += 4; return JsonNull.INSTANCE; }
+            if (c == '-' || (c >= '0' && c <= '9')) return number();
+            throw error("Unexpected character '" + c + "'");
+        }
+
+        private JsonObject object(int depth) {
+            JsonObject o = new JsonObject();
+            i++; ws();
+            if (peek() == '}') { i++; return o; }
+            while (true) {
+                ws();
+                if (peek() != '"') throw error("Expected a property name");
+                String key = string();
+                ws();
+                if (peek() != ':') throw error("Expected ':'");
+                i++; ws();
+                o.add(key, value(depth + 1));
+                ws();
+                char c = peek(); i++;
+                if (c == '}') return o;
+                if (c != ',') throw error("Expected ',' or '}'");
+            }
+        }
+
+        private JsonArray array(int depth) {
+            JsonArray a = new JsonArray();
+            i++; ws();
+            if (peek() == ']') { i++; return a; }
+            while (true) {
+                ws();
+                a.add(value(depth + 1));
+                ws();
+                char c = peek(); i++;
+                if (c == ']') return a;
+                if (c != ',') throw error("Expected ',' or ']'");
+            }
+        }
+
+        private String string() {
+            i++;   // opening quote
+            StringBuilder sb = new StringBuilder();
+            while (true) {
+                char c = peek(); i++;
+                if (c == '"') return sb.toString();
+                if (c != '\\') { sb.append(c); continue; }
+                char e = peek(); i++;
+                switch (e) {
+                    case '"': sb.append('"'); break;
+                    case '\\': sb.append('\\'); break;
+                    case '/': sb.append('/'); break;
+                    case 'b': sb.append('\b'); break;
+                    case 'f': sb.append('\f'); break;
+                    case 'n': sb.append('\n'); break;
+                    case 'r': sb.append('\r'); break;
+                    case 't': sb.append('\t'); break;
+                    case 'u':
+                        if (i + 4 > s.length()) throw error("Bad \\u escape");
+                        try { sb.append((char) Integer.parseInt(s.substring(i, i + 4), 16)); }
+                        catch (NumberFormatException ex) { throw error("Bad \\u escape"); }
+                        i += 4;
+                        break;
+                    default: throw error("Bad escape \\" + e);
+                }
+            }
+        }
+
+        private JsonPrimitive number() {
+            int start = i;
+            if (s.charAt(i) == '-') i++;
+            while (i < s.length() && "0123456789.eE+-".indexOf(s.charAt(i)) >= 0) i++;
+            String text = s.substring(start, i);
+            try { Double.parseDouble(text); } catch (NumberFormatException ex) { throw error("Bad number '" + text + "'"); }
+            return JsonPrimitive.ofNumberText(text);
+        }
+    }
+
+    /** Turns JSON elements and plain Java values (Map, List, arrays, String, numbers) into JSON text. */
+    static final class Gson {
+        private final boolean pretty;
+        Gson() { this(false); }
+        Gson(boolean pretty) { this.pretty = pretty; }
+
+        String toJson(Object value) {
+            StringBuilder sb = new StringBuilder();
+            toTree(value).write(sb, "", pretty ? "  " : null);
+            return sb.toString();
+        }
+
+        static JsonElement toTree(Object v) {
+            if (v == null) return JsonNull.INSTANCE;
+            if (v instanceof JsonElement e) return e;
+            if (v instanceof String s) return new JsonPrimitive(s);
+            if (v instanceof Character c) return new JsonPrimitive(String.valueOf(c));
+            if (v instanceof Boolean b) return new JsonPrimitive(b);
+            if (v instanceof Number n) return new JsonPrimitive(n);
+            if (v instanceof Map<?, ?> m) {
+                JsonObject o = new JsonObject();
+                m.forEach((k, val) -> o.add(String.valueOf(k), toTree(val)));
+                return o;
+            }
+            if (v instanceof Iterable<?> it) {
+                JsonArray a = new JsonArray();
+                for (Object x : it) a.add(toTree(x));
+                return a;
+            }
+            if (v.getClass().isArray()) {
+                JsonArray a = new JsonArray();
+                int n = java.lang.reflect.Array.getLength(v);
+                for (int k = 0; k < n; k++) a.add(toTree(java.lang.reflect.Array.get(v, k)));
+                return a;
+            }
+            return new JsonPrimitive(String.valueOf(v));
+        }
+    }
+
+    static final class GsonBuilder {
+        private boolean pretty;
+        GsonBuilder setPrettyPrinting() { pretty = true; return this; }
+        GsonBuilder disableHtmlEscaping() { return this; }
+        Gson create() { return new Gson(pretty); }
     }
 }

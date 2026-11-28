@@ -1,0 +1,18 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Start SpringBoot Agent",
+      "type": "shell",
+      "command": "java -cp gson-2.10.1.jar SpringBootAgent.java",
+      "options": {
+        "env": {
+          "OLLAMA_MODEL": "qwen3:1.7b",
+          "AGENT_PORT": "7070",
+          "AGENT_WORKSPACE": "C:\\Users\\SABARINATHAN B\\Downloads\\AI\\workspace"
+        }
+      },
+      "problemMatcher": []
+    }
+  ]
+}

@@ -1,7 +1,1 @@
-workspace/
-*.iml
-out/
-target/
-*.log
-.vscode/
-.idea/
+Set-Content .gitignore -Encoding ascii -Value "workspace/","target/","node_modules/","*.log","gson-*.jar",".idea/",".vscode/","*.class","out/"
